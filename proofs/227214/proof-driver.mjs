@@ -29,7 +29,7 @@ fs.writeFileSync(
   configPath,
   JSON.stringify(
     {
-      gateway: { port: 18789, auth: { mode: "token", token } },
+      gateway: { mode: "local", port: 18789, auth: { mode: "token", token } },
       models: {
         providers: {
           deepseek: {
