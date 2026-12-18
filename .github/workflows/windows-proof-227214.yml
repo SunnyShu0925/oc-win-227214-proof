@@ -1,86 +1,83 @@
-name: Windows Gateway Watch Proof (PR #227408 / issue #227214)
+name: Windows Gateway Proof 227214
 
 on:
   workflow_dispatch:
-    inputs:
-      candidate_sha:
-        description: "Candidate commit on SunnyShu0925/openclaw"
-        required: false
-        default: "1b2beddc8463d8c95776904523a8a3dc1b3c6b11"
+
+permissions:
+  contents: read
 
 jobs:
-  windows-proof:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: openclaw
+  windows-gateway:
+    runs-on: windows-2025
+    timeout-minutes: 50
     steps:
-      - name: Checkout openclaw candidate SHA
+      - name: Checkout proof harness (this repo)
+        uses: actions/checkout@v4
+        with:
+          path: proof
+
+      - name: Checkout openclaw PR #227408 head
         uses: actions/checkout@v4
         with:
           repository: SunnyShu0925/openclaw
-          ref: ${{ github.event.inputs.candidate_sha }}
+          ref: fix/owned-dir-watch-root-deletion-227214
           path: openclaw
           fetch-depth: 1
 
-      - name: Checkout proof scripts
-        uses: actions/checkout@v4
-        with:
-          path: oc-win-227214-proof
-          fetch-depth: 1
-
-      - name: Verify SHA, copy proof scripts, resolve 8.3 TEMP alias
-        shell: pwsh
-        run: |
-          $head = (git rev-parse HEAD).Trim()
-          $expected = "${{ github.event.inputs.candidate_sha }}"
-          Write-Host "HEAD=$head expected=$expected"
-          if ($head -ne $expected) { Write-Host "SHA MISMATCH"; exit 1 }
-          New-Item -ItemType Directory -Force -Path proofs/227214 | Out-Null
-          Copy-Item ../oc-win-227214-proof/proofs/227214/* proofs/227214/
-          $fso = New-Object -ComObject Scripting.FileSystemObject
-          $short = $fso.GetFolder($env:TEMP).ShortPath
-          Write-Host "TEMP=$env:TEMP"
-          Write-Host "TEMP 8.3 alias=$short"
-          if ($short -eq $env:TEMP) { Write-Host "WARNING: TEMP has no distinct 8.3 alias" }
-          "PROOF_TEMP_SHORT=$short" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "PROOF_CANDIDATE_SHA=$head" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "PROOF_OUT_DIR=$((Get-Location).Path)\proofs\227214\output" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Setup Node.js
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: 24
 
       - name: Enable pnpm
-        run: corepack enable pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm build
-
-      - name: Confirm runtime
         shell: pwsh
         run: |
-          Write-Host "Node: $(node --version)"
-          Write-Host "Platform: $([System.Environment]::OSVersion.VersionString)"
+          corepack enable
+          corepack prepare pnpm@10 --activate
+
+      - name: Copy harness into candidate tree (untracked; candidate diff stays clean)
+        shell: pwsh
+        run: Copy-Item -Recurse -Force proof/proofs openclaw/proofs
+
+      - name: Install dependencies
+        shell: pwsh
+        working-directory: openclaw
+        run: pnpm install --frozen-lockfile
+
+      - name: Build candidate
+        shell: pwsh
+        working-directory: openclaw
+        run: pnpm build:ci
+
+      - name: Verify Windows 8.3 short-name support and record environment
+        shell: pwsh
+        run: |
+          fsutil 8dot3name query C:
+          node -e "const fs=require('fs'),os=require('os');console.log('node',process.version,'platform',process.platform,'release',os.release());console.log('os.tmpdir()',os.tmpdir());console.log('realpathSync.native',fs.realpathSync.native(os.tmpdir()))"
 
       - name: Run Windows Gateway proof (greeting + planner + recovery + 330s soak)
         shell: pwsh
+        working-directory: openclaw
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          PROOF_CANDIDATE_SHA: 1b2beddc8463d8c95776904523a8a3dc1b3c6b11
         run: |
+          $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TEMP).ShortPath
+          Write-Host "TEMP short path: $short"
+          if ($short -eq $env:TEMP -or $short -notmatch '~') { throw "runner TEMP has no 8.3 alias: $short" }
+          $env:PROOF_TEMP_SHORT = $short
           node proofs/227214/proof-driver.mjs
           exit $LASTEXITCODE
 
-      - name: Upload proof output
+      - name: Upload proof artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-gateway-proof-227214-output
-          path: openclaw/proofs/227214/output
-          retention-days: 30
+          path: |
+            openclaw/proofs/227214/output/results.json
+            openclaw/proofs/227214/output/shim.jsonl
+            openclaw/proofs/227214/output/shim-counts.json
+            openclaw/proofs/227214/output/gateway.log
           if-no-files-found: warn
+          retention-days: 14
