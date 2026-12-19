@@ -284,14 +284,20 @@ async function systemAgentRound(label, params, excludeRoots, { requireWatch = tr
       }
     : undefined);
 
-  // Quiet window: the retired root watch must stay silent and must not be reopened
-  // in a tight loop. Ambient ancestor-TEMP churn is expected and is NOT counted.
+  // Quiet window: the retired root watch may still drain the events queued before
+  // the parent's close, then it must stay silent and must not be reopened in a
+  // tight loop. Ambient ancestor-TEMP churn is expected and is NOT counted.
+  await sleep(2000);
   const quietStart = Date.now();
   await sleep(20000);
   const entries = shimEntries();
-  const retiredIdEvents = retirement ? eventsFromId(entries, openId, retirement.close.t) : -1;
+  const retiredIdEventsAtClose = retirement ? eventsFromId(entries, openId, retirement.close.t) : -1;
+  const retiredIdEvents = retirement ? eventsFromId(entries, openId, quietStart) : -1;
   const reopenAttempts = opensOnRoot(entries, [rootPath, openPath], quietStart);
-  check(`${label}.retired-watch-silent-20s`, retiredIdEvents === 0, { eventsFromRetiredId: retiredIdEvents });
+  check(`${label}.retired-watch-silent-20s`, retiredIdEvents === 0, {
+    eventsFromRetiredId: retiredIdEvents,
+    inFlightAtClose: retiredIdEventsAtClose,
+  });
   check(`${label}.no-reopen-loop-20s`, reopenAttempts <= 1, { reopenAttempts });
 
   return { open, rootPath, openPath, payload, retiredIdEvents, reopenAttempts };
@@ -367,29 +373,23 @@ try {
 
     if (readmit1) {
       // Let the re-admitted watch become fully active (8.3 expansion ack + settle)
-      // before renaming, otherwise Windows may drop the rename notification.
+      // before deleting the root. Root deletion is the production failure mode:
+      // Windows reports it to the watched directory's own handle as a rename
+      // carrying the root's extended-length path. Renaming the watched root itself
+      // is reported to the PARENT directory's watcher, so it cannot exercise this.
       await waitFor("recovery readmit ack", (entries) => ackFor(entries, readmit1.msg.id), 15000);
       await sleep(2500);
 
-      const moved = `${recoveryRoot}-moved`;
-      const markRename = Date.now();
-      fs.renameSync(recoveryRoot, moved);
+      const markDelete = Date.now();
+      fs.rmSync(recoveryRoot, { recursive: true, force: true });
       const rename2 = await waitFor(
-        "recovery rename of recreated root",
-        (entries) =>
-          entries.find(
-            (e) =>
-              e.dir === "out" &&
-              e.msg?.event === "rename" &&
-              typeof e.msg.filename === "string" &&
-              e.t >= markRename &&
-              norm(e.msg.filename).endsWith(path.win32.basename(norm(recoveryRoot))),
-          ),
+        "recovery absolute rename on recreated root deletion",
+        (entries) => renameForRoot(entries, [recoveryRoot, recoveryOpenPath], markDelete),
         20000,
       );
       check("recovery.rename-observed", Boolean(rename2), rename2 ? { filename: rename2.msg.filename } : undefined);
       const retire2 = await waitFor(
-        "recovery retirement after rename-away",
+        "recovery retirement after root deletion",
         (entries) => {
           const close = closeFor(entries, readmit1.msg.id);
           if (!close) return null;
@@ -404,8 +404,7 @@ try {
         },
         20000,
       );
-      check("recovery.retired-after-rename-away", Boolean(retire2));
-      fs.rmSync(moved, { recursive: true, force: true });
+      check("recovery.retired-after-root-deletion", Boolean(retire2));
     }
 
     const mark2 = Date.now();
