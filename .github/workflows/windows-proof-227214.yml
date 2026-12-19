@@ -47,7 +47,7 @@ jobs:
       - name: Build candidate
         shell: pwsh
         working-directory: openclaw
-        run: pnpm build:ci
+        run: pnpm build
 
       - name: Verify Windows 8.3 short-name support and record environment
         shell: pwsh
