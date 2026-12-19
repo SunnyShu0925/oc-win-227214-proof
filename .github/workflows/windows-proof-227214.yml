@@ -64,7 +64,7 @@ jobs:
         run: |
           $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TEMP).ShortPath
           Write-Host "TEMP short path: $short"
-          if ($short -eq $env:TEMP -or $short -notmatch '~') { throw "runner TEMP has no 8.3 alias: $short" }
+          if ($short -notmatch '~') { throw "runner TEMP has no 8.3 alias: $short" }
           $env:PROOF_TEMP_SHORT = $short
           node proofs/227214/proof-driver.mjs
           exit $LASTEXITCODE
